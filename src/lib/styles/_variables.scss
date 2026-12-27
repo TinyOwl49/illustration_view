@@ -1,0 +1,9 @@
+// コンパイル時に使う値。各コンポーネントから `@use "$lib/styles/variables" as *;` で読み込む。
+$space-xs: 4px;
+$space-sm: 8px;
+$space-md: 16px;
+$space-lg: 24px;
+
+$radius: 6px;
+
+$breakpoint-mobile: 640px;

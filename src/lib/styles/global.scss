@@ -1,0 +1,47 @@
+// 全体で1度だけ読み込む (src/routes/+layout.svelte)。
+// 色はテーマで切り替わるため、CSSカスタムプロパティで定義する。
+:root {
+  color-scheme: light dark;
+
+  --color-bg: #f7f7f8;
+  --color-surface: #ffffff;
+  --color-text: #1d1d20;
+  --color-text-muted: #64646c;
+  --color-border: #dcdce0;
+
+  font-family: system-ui, "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", sans-serif;
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: #18181b;
+    --color-surface: #222226;
+    --color-text: #ececef;
+    --color-text-muted: #a0a0a9;
+    --color-border: #37373d;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  color: var(--color-text);
+  background: var(--color-bg);
+}
+
+img {
+  display: block;
+  max-width: 100%;
+}
+
+button,
+input {
+  font: inherit;
+}

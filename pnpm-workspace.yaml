@@ -1,0 +1,3 @@
+allowBuilds:
+  # プリビルド版が使われるためビルドは不要
+  "@parcel/watcher": false
