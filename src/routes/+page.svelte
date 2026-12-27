@@ -1,16 +1,181 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { isTauri } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";
+  import { ask, open } from "@tauri-apps/plugin-dialog";
+  import Viewer from "$lib/components/Viewer.svelte";
+  import WorkGrid from "$lib/components/WorkGrid.svelte";
+  import {
+    IMAGE_EXTENSIONS,
+    countImages,
+    importPaths,
+    listWorks,
+    summarize,
+    unwatchFolder,
+    watchFolder,
+    watchStatus,
+    type ImportProgress,
+    type WatchStatus,
+    type Work,
+  } from "$lib/library";
+
+  let works = $state.raw<Work[]>([]);
+  let loaded = $state(false);
+  let watch = $state<WatchStatus | null>(null);
+  let openedId = $state<string | null>(null);
+  let dropping = $state(false);
+  let importing = $state(false);
+  let progress = $state<ImportProgress | null>(null);
+  let message = $state("");
+
+  let openedIndex = $derived(works.findIndex((w) => w.id === openedId));
+  let opened = $derived(works[openedIndex]);
+
+  async function reload() {
+    works = await listWorks();
+    loaded = true;
+  }
+
+  async function attempt(action: () => Promise<void>) {
+    try {
+      await action();
+    } catch (e) {
+      message = String(e);
+    }
+  }
+
+  async function add(paths: string[]) {
+    if (importing) {
+      message = "取り込みが終わってから、もう一度追加してください";
+      return;
+    }
+    importing = true;
+    message = "";
+    await attempt(async () => {
+      message = summarize(await importPaths(paths));
+      await reload();
+    });
+    importing = false;
+    progress = null;
+  }
+
+  async function pickImages() {
+    const paths = await open({
+      multiple: true,
+      filters: [{ name: "画像", extensions: IMAGE_EXTENSIONS }],
+    });
+    if (paths) await add(paths);
+  }
+
+  async function pickWatchFolder() {
+    const folder = await open({ directory: true });
+    if (!folder) return;
+    const count = await countImages(folder);
+    const importExisting =
+      count > 0 &&
+      (await ask(`このフォルダには既に${count}枚の画像があります。これらも取り込みますか？`, {
+        title: "監視フォルダ",
+        okLabel: "取り込む",
+        cancelLabel: "今後の画像だけ",
+      }));
+    await watchFolder(folder, importExisting);
+    watch = await watchStatus();
+  }
+
+  async function stopWatching() {
+    await unwatchFolder();
+    watch = null;
+  }
+
+  onMount(() => {
+    attempt(async () => {
+      await reload();
+      watch = await watchStatus();
+    });
+    if (!isTauri()) return;
+
+    const unlisten = [
+      listen("library-changed", () => attempt(reload)),
+      listen<ImportProgress>("import-progress", (e) => {
+        if (importing) progress = e.payload;
+      }),
+      getCurrentWebview().onDragDropEvent(({ payload }) => {
+        if (payload.type === "enter") dropping = payload.paths.length > 0;
+        else if (payload.type !== "over") dropping = false;
+        if (payload.type === "drop" && payload.paths.length > 0) add(payload.paths);
+      }),
+    ];
+    return () => unlisten.forEach((p) => p.then((stop) => stop()));
+  });
+</script>
+
 <header class="toolbar">
   <h1>ライブラリ</h1>
+  <div class="watch">
+    {#if watch}
+      <span class={{ inactive: !watch.active }} title={watch.path}>
+        {watch.active ? "監視中" : "監視できません"}: {watch.path}
+      </span>
+      <button type="button" onclick={() => attempt(stopWatching)}>解除</button>
+    {:else}
+      <button type="button" onclick={() => attempt(pickWatchFolder)}>監視フォルダを選ぶ</button>
+    {/if}
+  </div>
+  <button type="button" disabled={importing} onclick={() => attempt(pickImages)}>画像を追加</button>
 </header>
 
-<main class="empty">
-  <p>まだ画像がありません</p>
+<main>
+  {#if works.length > 0}
+    <WorkGrid {works} onopen={(work) => (openedId = work.id)} />
+  {:else if loaded}
+    <div class="empty">
+      <p>まだ画像がありません</p>
+      <p>画像やフォルダをここにドロップすると追加できます</p>
+    </div>
+  {/if}
 </main>
+
+{#if opened}
+  <Viewer
+    work={opened}
+    hasPrev={openedIndex > 0}
+    hasNext={openedIndex < works.length - 1}
+    onmove={(step) => (openedId = works[openedIndex + step].id)}
+    onclose={() => (openedId = null)}
+    onchange={async (id) => {
+      await reload();
+      openedId = id;
+    }}
+  />
+{/if}
+
+{#if dropping}
+  <div class="drop">ドロップして追加</div>
+{/if}
+
+{#if importing || message}
+  <div class="notice" role="status">
+    {#if importing}
+      取り込み中{#if progress}… {progress.done + 1} / {progress.total}{/if}
+    {:else}
+      {message}
+      <button type="button" onclick={() => (message = "")}>閉じる</button>
+    {/if}
+  </div>
+{/if}
 
 <style lang="scss">
   @use "$lib/styles/variables" as *;
   @use "$lib/styles/mixins" as *;
 
   .toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    gap: $space-md;
+    align-items: center;
     padding: $space-md $space-lg;
     background: var(--color-surface);
     border-bottom: 1px solid var(--color-border);
@@ -22,6 +187,32 @@
     h1 {
       margin: 0;
       font-size: 1.125rem;
+      white-space: nowrap;
+    }
+
+    button {
+      flex-shrink: 0;
+    }
+  }
+
+  .watch {
+    display: flex;
+    flex: 1;
+    gap: $space-sm;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 0;
+
+    span {
+      overflow: hidden;
+      color: var(--color-text-muted);
+      font-size: 0.8125rem;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .inactive {
+      color: var(--color-danger);
     }
   }
 
@@ -29,5 +220,34 @@
     padding: $space-lg;
     color: var(--color-text-muted);
     text-align: center;
+  }
+
+  .drop {
+    position: fixed;
+    inset: $space-sm;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    font-size: 1.25rem;
+    background: color-mix(in srgb, var(--color-bg) 85%, transparent);
+    border: 2px dashed var(--color-text-muted);
+    border-radius: $radius;
+    pointer-events: none;
+  }
+
+  .notice {
+    position: fixed;
+    right: $space-md;
+    bottom: $space-md;
+    z-index: 2;
+    display: flex;
+    gap: $space-md;
+    align-items: center;
+    max-width: calc(100vw - 2 * #{$space-md});
+    padding: $space-sm $space-md;
+    overflow-wrap: anywhere;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: $radius;
   }
 </style>

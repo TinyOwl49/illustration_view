@@ -1,0 +1,65 @@
+import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
+
+export interface WorkImage {
+  hash: string;
+  width: number;
+  height: number;
+}
+
+export interface Work {
+  id: string;
+  site: string | null;
+  source_url: string | null;
+  title: string | null;
+  added_at: number;
+  images: WorkImage[];
+}
+
+export interface ImportSummary {
+  added: number;
+  duplicates: number;
+  failed: { path: string; reason: string }[];
+}
+
+export interface ImportProgress {
+  done: number;
+  total: number;
+}
+
+export interface WatchStatus {
+  path: string;
+  active: boolean;
+}
+
+export const IMAGE_EXTENSIONS = ["jpg", "jpeg", "jfif", "png", "gif", "webp", "bmp"];
+
+export const imageUrl = (hash: string) => convertFileSrc(`image-${hash}`, "library");
+export const thumbnailUrl = (hash: string) => convertFileSrc(`thumb-${hash}`, "library");
+
+// `pnpm dev` でブラウザから開いたときは空のライブラリとして表示する
+export const listWorks = async () => (isTauri() ? invoke<Work[]>("list_works") : []);
+export const watchStatus = async () =>
+  isTauri() ? invoke<WatchStatus | null>("watch_status") : null;
+
+export const importPaths = (paths: string[]) => invoke<ImportSummary>("import_paths", { paths });
+export const setSource = (workId: string, url: string) =>
+  invoke<string>("set_source", { workId, url });
+export const countImages = (folder: string) => invoke<number>("count_images", { folder });
+export const watchFolder = (folder: string, importExisting: boolean) =>
+  invoke<void>("watch_folder", { folder, importExisting });
+export const unwatchFolder = () => invoke<void>("unwatch_folder");
+
+export function workTitle(work: Work): string {
+  return work.title ?? work.source_url?.replace(/^https?:\/\/(www\.)?/, "") ?? "無題";
+}
+
+export function summarize({ added, duplicates, failed }: ImportSummary): string {
+  if (added + duplicates + failed.length === 0) return "対応している画像がありませんでした";
+  const parts = [`${added}枚を追加しました`];
+  if (duplicates > 0) parts.push(`${duplicates}枚は登録済みです`);
+  if (failed.length > 0) {
+    const name = failed[0].path.split(/[\\/]/).pop();
+    parts.push(`${failed.length}枚は失敗しました (${name}: ${failed[0].reason})`);
+  }
+  return parts.join("、");
+}
