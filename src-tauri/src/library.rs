@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgb, RgbImage};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgb, RgbImage, RgbaImage};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -75,20 +75,30 @@ impl Library {
     }
 
     pub fn import(&self, path: &Path) -> Result<Imported> {
-        let bytes = fs::read(path)?;
-        let hash = hash(&bytes);
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        self.import_bytes(&fs::read(path)?, Some(&stem))
+    }
+
+    /// ファイルになっていない画像 (クリップボードなど) をPNGとして取り込む。
+    pub fn import_pixels(&self, image: &RgbaImage) -> Result<Imported> {
+        let mut bytes = Vec::new();
+        image.write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)?;
+        self.import_bytes(&bytes, None)
+    }
+
+    fn import_bytes(&self, bytes: &[u8], stem: Option<&str>) -> Result<Imported> {
+        let hash = hash(bytes);
         if image_path(&self.db(), &hash)?.is_some() {
             return Ok(Imported::Duplicate);
         }
 
-        let (image, format) = decode(&bytes)?;
+        let (image, format) = decode(bytes)?;
         let ext = format.extensions_str()[0];
         let relative = format!("library/{}/{hash}.{ext}", &hash[..2]);
-        write_atomic(&self.root.join(&relative), &bytes)?;
+        write_atomic(&self.root.join(&relative), bytes)?;
         write_atomic(&self.thumbnail_path(&hash), &encode_thumbnail(&image)?)?;
 
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        let (source, page) = source::from_file_stem(&stem).unzip();
+        let (source, page) = stem.and_then(source::from_file_stem).unzip();
         let page = page.unwrap_or(0);
 
         let mut db = self.db();
@@ -106,7 +116,7 @@ impl Library {
             Some(id) => id,
             None => {
                 let id = Uuid::now_v7().to_string();
-                let title = source.is_none().then_some(stem);
+                let title = if source.is_none() { stem } else { None };
                 tx.execute(
                     "INSERT INTO works (id, site, site_work_id, source_url, title, added_at, updated_at, rev)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
@@ -461,7 +471,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{Rgba, RgbaImage};
+    use image::Rgba;
     use tempfile::TempDir;
 
     fn setup() -> (TempDir, Library, PathBuf) {
@@ -511,6 +521,24 @@ mod tests {
         assert_eq!((thumb.width(), thumb.height()), (800, 400));
         assert!(library.image("../../etc/passwd").unwrap().is_none());
         assert!(library.thumbnail("").unwrap().is_none());
+    }
+
+    #[test]
+    fn imports_pixels_once() {
+        let (_dir, library, _inbox) = setup();
+        let pixels = RgbaImage::from_pixel(30, 20, Rgba([1, 2, 3, 128]));
+        assert_eq!(library.import_pixels(&pixels).unwrap(), Imported::Added);
+        assert_eq!(library.import_pixels(&pixels).unwrap(), Imported::Duplicate);
+
+        let works = library.works().unwrap();
+        assert_eq!(works.len(), 1);
+        assert_eq!(works[0].title, None);
+        let (bytes, mime) = library.image(&works[0].images[0].hash).unwrap().unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(
+            image::load_from_memory(&bytes).unwrap().into_rgba8(),
+            pixels
+        );
     }
 
     #[test]

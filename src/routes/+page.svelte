@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { isTauri } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
+  import { Menu } from "@tauri-apps/api/menu";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { ask, open } from "@tauri-apps/plugin-dialog";
   import Viewer from "$lib/components/Viewer.svelte";
@@ -9,6 +10,7 @@
   import {
     IMAGE_EXTENSIONS,
     countImages,
+    importClipboard,
     importPaths,
     listWorks,
     summarize,
@@ -16,6 +18,7 @@
     watchFolder,
     watchStatus,
     type ImportProgress,
+    type ImportSummary,
     type WatchStatus,
     type Work,
   } from "$lib/library";
@@ -45,7 +48,7 @@
     }
   }
 
-  async function add(paths: string[]) {
+  async function add(run: () => Promise<ImportSummary>) {
     if (importing) {
       message = "取り込みが終わってから、もう一度追加してください";
       return;
@@ -53,7 +56,7 @@
     importing = true;
     message = "";
     await attempt(async () => {
-      message = summarize(await importPaths(paths));
+      message = summarize(await run());
       await reload();
     });
     importing = false;
@@ -65,7 +68,27 @@
       multiple: true,
       filters: [{ name: "画像", extensions: IMAGE_EXTENSIONS }],
     });
-    if (paths) await add(paths);
+    if (paths) await add(() => importPaths(paths));
+  }
+
+  function onpaste(event: ClipboardEvent) {
+    // 拡大表示中は出典URLの入力など、通常の貼り付けのままにする
+    if (!isTauri() || opened) return;
+    event.preventDefault();
+    add(importClipboard);
+  }
+
+  let menu: Promise<Menu> | undefined;
+
+  function oncontextmenu(event: MouseEvent) {
+    if (!isTauri() || opened) return;
+    event.preventDefault();
+    attempt(async () => {
+      menu ??= Menu.new({
+        items: [{ text: "画像を貼り付け", action: () => add(importClipboard) }],
+      });
+      await (await menu).popup();
+    });
   }
 
   async function pickWatchFolder() {
@@ -103,12 +126,14 @@
       getCurrentWebview().onDragDropEvent(({ payload }) => {
         if (payload.type === "enter") dropping = payload.paths.length > 0;
         else if (payload.type !== "over") dropping = false;
-        if (payload.type === "drop" && payload.paths.length > 0) add(payload.paths);
+        if (payload.type === "drop" && payload.paths.length > 0) add(() => importPaths(payload.paths));
       }),
     ];
     return () => unlisten.forEach((p) => p.then((stop) => stop()));
   });
 </script>
+
+<svelte:window {onpaste} {oncontextmenu} />
 
 <header class="toolbar">
   <h1>ライブラリ</h1>
@@ -132,6 +157,7 @@
     <div class="empty">
       <p>まだ画像がありません</p>
       <p>画像やフォルダをここにドロップすると追加できます</p>
+      <p>コピーした画像は、右クリックかCtrl+Vで貼り付けられます</p>
     </div>
   {/if}
 </main>

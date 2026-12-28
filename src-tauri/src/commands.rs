@@ -56,6 +56,17 @@ pub fn import_paths(app: AppHandle, library: State<Library>, paths: Vec<PathBuf>
     summary
 }
 
+#[cfg(desktop)]
+#[tauri::command(async)]
+pub fn import_clipboard(library: State<Library>) -> Result<ImportSummary> {
+    let mut summary = ImportSummary::default();
+    match library.import_pixels(&crate::clipboard::read_image()?)? {
+        Imported::Added => summary.added += 1,
+        Imported::Duplicate => summary.duplicates += 1,
+    }
+    Ok(summary)
+}
+
 #[tauri::command(async)]
 pub fn set_source(library: State<Library>, work_id: &str, url: &str) -> Result<String> {
     library.set_source(work_id, url)

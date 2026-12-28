@@ -1,3 +1,5 @@
+#[cfg(desktop)]
+mod clipboard;
 mod commands;
 mod db;
 mod error;
@@ -63,6 +65,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::list_works,
             commands::import_paths,
+            #[cfg(desktop)]
+            commands::import_clipboard,
             commands::set_source,
             commands::count_images,
             commands::watch_status,

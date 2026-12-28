@@ -42,6 +42,7 @@ export const watchStatus = async () =>
   isTauri() ? invoke<WatchStatus | null>("watch_status") : null;
 
 export const importPaths = (paths: string[]) => invoke<ImportSummary>("import_paths", { paths });
+export const importClipboard = () => invoke<ImportSummary>("import_clipboard");
 export const setSource = (workId: string, url: string) =>
   invoke<string>("set_source", { workId, url });
 export const countImages = (folder: string) => invoke<number>("count_images", { folder });
