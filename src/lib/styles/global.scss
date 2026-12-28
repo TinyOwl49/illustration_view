@@ -44,7 +44,8 @@ img {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
 }
 
@@ -61,6 +62,15 @@ button {
     opacity: 0.5;
     cursor: default;
   }
+}
+
+select {
+  padding: 4px 8px;
+  color: inherit;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  cursor: pointer;
 }
 
 input {

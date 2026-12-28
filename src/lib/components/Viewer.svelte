@@ -31,6 +31,30 @@
 
   const MAX_ZOOM = 16;
 
+  // 表示だけを変える。作品を移動しても維持し、拡大表示を閉じると元に戻る
+  const LOOKS = [
+    { name: "カラー", filter: undefined },
+    { name: "モノクロ", filter: "grayscale(1)" },
+    { name: "線画", filter: "url(#line-art)" },
+  ];
+  let look = $state.raw(LOOKS[0]);
+
+  // 操作がないまま一定時間たったら、画像に重なるボタンを隠す
+  const IDLE_MS = 2500;
+  let idle = $state(false);
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function wake() {
+    idle = false;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => (idle = true), IDLE_MS);
+  }
+
+  $effect(() => {
+    wake();
+    return () => clearTimeout(idleTimer);
+  });
+
   let dialog: HTMLDialogElement;
   let stage: HTMLDivElement;
   let sourceButton: HTMLButtonElement;
@@ -126,6 +150,7 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
+    wake();
     if (event.target instanceof HTMLInputElement) return;
     if (event.key === "ArrowLeft") move(-1);
     else if (event.key === "ArrowRight") move(1);
@@ -230,7 +255,13 @@
 </script>
 
 <!-- 押したボタンが無効になるとフォーカスがdialogの外に移るため、windowで受け取る -->
-<svelte:window {onkeydown} onresize={placeSourcePopup} />
+<svelte:window
+  {onkeydown}
+  onpointermove={wake}
+  onpointerdown={wake}
+  onwheel={wake}
+  onresize={placeSourcePopup}
+/>
 
 <dialog bind:this={dialog} {onclose} aria-label={workTitle(work)}>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -252,13 +283,35 @@
         height={image.height}
         alt={workTitle(work)}
         draggable="false"
+        style:filter={look.filter}
         style:transform="translate({offset.x}px, {offset.y}px) scale({zoom})"
       />
     {/key}
   </div>
 
-  <button type="button" class="nav prev" disabled={!canPrev} onclick={() => move(-1)} aria-label="前へ">‹</button>
-  <button type="button" class="nav next" disabled={!canNext} onclick={() => move(1)} aria-label="次へ">›</button>
+  <button type="button" class={["nav prev", { idle }]} disabled={!canPrev} onclick={() => move(-1)} aria-label="前へ">‹</button>
+  <button type="button" class={["nav next", { idle }]} disabled={!canNext} onclick={() => move(1)} aria-label="次へ">›</button>
+
+  <!-- ぼかした反転画像を覆い焼きで重ねると、平らな部分が白く飛んで輪郭だけが残る -->
+  <svg class="filters" aria-hidden="true">
+    <filter id="line-art" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feFlood flood-color="#fff" />
+      <feComposite in="SourceGraphic" operator="over" />
+      <feColorMatrix type="saturate" values="0" result="gray" />
+      <feComponentTransfer>
+        <feFuncR type="table" tableValues="1 0" />
+        <feFuncG type="table" tableValues="1 0" />
+        <feFuncB type="table" tableValues="1 0" />
+      </feComponentTransfer>
+      <feGaussianBlur stdDeviation="2" edgeMode="duplicate" />
+      <feBlend in2="gray" mode="color-dodge" />
+      <feComponentTransfer>
+        <feFuncR type="gamma" exponent="3" />
+        <feFuncG type="gamma" exponent="3" />
+        <feFuncB type="gamma" exponent="3" />
+      </feComponentTransfer>
+    </filter>
+  </svg>
 
   <footer>
     <div class="info">
@@ -303,6 +356,11 @@
         {/each}
       </datalist>
     </div>
+    <select aria-label="表示" bind:value={look}>
+      {#each LOOKS as item (item.name)}
+        <option value={item}>{item.name}</option>
+      {/each}
+    </select>
     <button
       type="button"
       class={["link", { unset: !sourceUrl }]}
@@ -408,6 +466,12 @@
     font-size: 2rem;
     line-height: 1;
     transform: translateY(-50%);
+    transition: opacity 0.15s;
+
+    &.idle {
+      opacity: 0;
+      transition-duration: 0.6s;
+    }
 
     &:disabled {
       visibility: hidden;
@@ -420,6 +484,13 @@
 
   .next {
     right: $space-sm;
+  }
+
+  // display: none にするとフィルターが効かなくなる
+  .filters {
+    position: absolute;
+    width: 0;
+    height: 0;
   }
 
   footer {
