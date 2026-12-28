@@ -91,7 +91,7 @@
 
   async function remove(work: Work) {
     const count = work.images.length > 1 ? ` (${work.images.length}枚)` : "";
-    const confirmed = await ask(`「${workTitle(work)}」${count}を削除しますか？`, {
+    const confirmed = await ask(`「${workTitle(work)}」${count}を削除しますか？\n画像ファイルはゴミ箱に移動します。`, {
       title: "画像の削除",
       kind: "warning",
       okLabel: "削除",

@@ -54,6 +54,17 @@ pub fn run() {
             let folder = db::setting(&library.db(), commands::WATCH_FOLDER)?;
             app.manage(library);
 
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let library = handle.state::<Library>();
+                if let Err(e) = library
+                    .trash_old_deletions()
+                    .and_then(|()| library.backup())
+                {
+                    eprintln!("{e}");
+                }
+            });
+
             let watch = FolderWatch::default();
             if let Some(folder) = folder
                 && let Err(e) = watch.start(app.handle(), Path::new(&folder))

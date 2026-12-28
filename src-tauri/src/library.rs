@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 use image::codecs::jpeg::JpegEncoder;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgb, RgbImage, RgbaImage};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -19,6 +19,10 @@ use crate::error::{Error, Result};
 use crate::source;
 
 const EXTENSIONS: &[&str] = &["jpg", "jpeg", "jfif", "png", "gif", "webp", "bmp"];
+/// 保存フォルダに置くDBの控え
+const BACKUP: &str = "library-backup.db";
+/// ファイルを残していた頃の削除分を、ゴミ箱に送り終えたかどうか
+const OLD_DELETIONS_TRASHED: &str = "old_deletions_trashed";
 const THUMBNAIL_SHORT_SIDE: f64 = 400.0;
 
 pub struct Library {
@@ -111,6 +115,10 @@ impl Library {
             return Ok(Imported::Duplicate);
         }
         let now = now_ms();
+        if revive(&tx, &hash, now)? {
+            tx.commit()?;
+            return Ok(Imported::Added);
+        }
         let existing = match &source {
             Some(s) => find_work(&tx, &s.site, s.site_work_id.as_deref())?,
             None => None,
@@ -287,7 +295,7 @@ impl Library {
         Ok(())
     }
 
-    /// 作品と、その画像をすべて削除済みにする。画像ファイルは残す。
+    /// 作品と、その画像をすべて削除済みにし、画像ファイルをOSのゴミ箱に送る。
     pub fn delete(&self, work_id: &str) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
@@ -299,12 +307,84 @@ impl Library {
         if deleted == 0 {
             return Err(Error::WorkNotFound);
         }
+        let images: Vec<(String, String)> = tx
+            .prepare("SELECT hash, path FROM images WHERE work_id = ?1 AND deleted_at IS NULL")?
+            .query_map([work_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
         tx.execute(
             "UPDATE images SET deleted_at = ?2, updated_at = ?2, rev = ?3 WHERE work_id = ?1 AND deleted_at IS NULL",
             params![work_id, now, next_rev(&tx)?],
         )?;
+        // ゴミ箱に送れなければ、削除そのものを取り消す
+        self.trash_files(images.iter().map(|(_, path)| path))?;
         tx.commit()?;
+        for (hash, _) in &images {
+            let _ = fs::remove_file(self.thumbnail_path(hash));
+        }
         Ok(())
+    }
+
+    fn trash_files<'a>(&self, relative: impl Iterator<Item = &'a String>) -> Result<()> {
+        let paths: Vec<_> = relative
+            .map(|path| self.root.join(path))
+            .filter(|path| path.exists())
+            .collect();
+        if paths.is_empty() {
+            return Ok(());
+        }
+        move_to_trash(&paths)
+    }
+
+    /// 以前の削除で残ったままの画像ファイルを、一度だけOSのゴミ箱に送る。
+    /// 毎回行うと、ゴミ箱から戻したファイルまで送り返してしまう。
+    pub fn trash_old_deletions(&self) -> Result<()> {
+        let db = self.db();
+        if db::setting(&db, OLD_DELETIONS_TRASHED)?.is_some() {
+            return Ok(());
+        }
+        let paths: Vec<String> = db
+            .prepare(
+                "SELECT DISTINCT path FROM images WHERE deleted_at IS NOT NULL
+                 AND hash NOT IN (SELECT hash FROM images WHERE deleted_at IS NULL)",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        self.trash_files(paths.iter())?;
+        db::set_setting(&db, OLD_DELETIONS_TRASHED, Some("done"))
+    }
+
+    /// 保存フォルダのコピーだけでタグなども残せるように、DBの控えを置く。
+    pub fn backup(&self) -> Result<()> {
+        let db = self.db();
+        let rev = db::rev(&db)?;
+        let path = self.root.join(BACKUP);
+        // DBを失って作り直した直後に、残っている控えを空の内容で上書きしない
+        if rev == 0 {
+            return Ok(());
+        }
+        if path.exists() {
+            let saved = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(Error::from)
+                .and_then(|conn| db::rev(&conn));
+            match saved {
+                Ok(saved) if saved == rev => return Ok(()),
+                Ok(saved) if saved < rev => {}
+                // 今のDBより進んでいるか読めない控えは、別のDBのものかもしれないので残す
+                _ => fs::rename(
+                    &path,
+                    self.root.join(format!("library-backup-{}.db", now_ms())),
+                )?,
+            }
+        }
+        let tmp = self.root.join(format!(".{}.tmp", Uuid::now_v7()));
+        let written = db
+            .execute("VACUUM INTO ?1", [tmp.to_string_lossy()])
+            .map_err(Error::from)
+            .and_then(|_| Ok(fs::rename(&tmp, &path)?));
+        if written.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        written
     }
 
     /// 作品にタグを付ける。既に付いていれば何もしない。
@@ -567,6 +647,55 @@ fn tags_by_work(conn: &Connection) -> Result<HashMap<String, Vec<String>>> {
     Ok(tags)
 }
 
+/// 削除済みの画像を、タグやメモの付いた元の作品ごと復活させる。該当がなければ `false` を返す。
+fn revive(conn: &Connection, hash: &str, now: i64) -> Result<bool> {
+    let found: Option<(String, String)> = conn
+        .query_row(
+            "SELECT id, work_id FROM images WHERE hash = ?1 AND deleted_at IS NOT NULL
+             ORDER BY deleted_at DESC LIMIT 1",
+            [hash],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((image_id, work_id)) = found else {
+        return Ok(false);
+    };
+    conn.execute(
+        "UPDATE images SET deleted_at = NULL, updated_at = ?2, rev = ?3 WHERE id = ?1",
+        params![image_id, now, next_rev(conn)?],
+    )?;
+    let source: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT site, site_work_id FROM works WHERE id = ?1 AND deleted_at IS NOT NULL",
+            [&work_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    // 先に別のページが戻っていて、作品は復活済み
+    let Some((site, site_work_id)) = source else {
+        return Ok(true);
+    };
+    // 削除した後に同じ出典の作品が追加されていれば、そちらに統合する
+    let same_source = match &site {
+        Some(site) => find_work(conn, site, site_work_id.as_deref())?,
+        None => None,
+    };
+    if same_source.is_some() {
+        conn.execute(
+            "UPDATE works SET site = NULL, site_work_id = NULL WHERE id = ?1",
+            [&work_id],
+        )?;
+    }
+    conn.execute(
+        "UPDATE works SET deleted_at = NULL, updated_at = ?2, rev = ?3 WHERE id = ?1",
+        params![work_id, now, next_rev(conn)?],
+    )?;
+    if let Some(target) = same_source {
+        merge_work(conn, &work_id, &target, now)?;
+    }
+    Ok(true)
+}
+
 fn merge_work(conn: &Connection, from: &str, to: &str, now: i64) -> Result<()> {
     let deleted = conn.execute(
         "UPDATE works SET deleted_at = ?2, updated_at = ?2, rev = ?3 WHERE id = ?1 AND deleted_at IS NULL",
@@ -668,6 +797,20 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     Ok(written?)
+}
+
+#[cfg(all(desktop, not(test)))]
+fn move_to_trash(paths: &[PathBuf]) -> Result<()> {
+    Ok(trash::delete_all(paths)?)
+}
+
+/// OSのゴミ箱がない環境では、そのまま削除する。テストでも本物のゴミ箱は使わない。
+#[cfg(any(mobile, test))]
+fn move_to_trash(paths: &[PathBuf]) -> Result<()> {
+    for path in paths {
+        fs::remove_file(path)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -886,7 +1029,17 @@ mod tests {
         let works = library.works().unwrap();
         let work = works.iter().find(|w| w.images.len() == 2).unwrap();
 
+        library.add_tag(&work.id, "タグ").unwrap();
+        library.set_note(&work.id, "メモ").unwrap();
+        let file = |hash: &str| {
+            let path = format!("library/{}/{hash}.png", &hash[..2]);
+            library.root.join(path)
+        };
+        assert!(file(&work.images[0].hash).exists());
+
         library.delete(&work.id).unwrap();
+        assert!(!file(&work.images[0].hash).exists());
+        assert!(!file(&work.images[1].hash).exists());
         let left = library.works().unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].title.as_deref(), Some("other"));
@@ -896,8 +1049,107 @@ mod tests {
         for path in &pages {
             assert_eq!(library.import(path).unwrap(), Imported::Added);
         }
-        assert_eq!(library.works().unwrap().len(), 2);
+        let works = library.works().unwrap();
+        assert_eq!(works.len(), 2);
+        let revived = works.iter().find(|w| w.id == work.id).unwrap();
+        assert_eq!(revived.images.len(), 2);
+        assert_eq!(revived.tags, ["タグ"]);
+        assert_eq!(revived.note.as_deref(), Some("メモ"));
         assert!(library.image(&work.images[0].hash).unwrap().is_some());
+        assert_eq!(library.import(&pages[0]).unwrap(), Imported::Duplicate);
+    }
+
+    #[test]
+    fn revived_work_joins_newer_work_of_the_same_source() {
+        let (_dir, library, inbox) = setup();
+        let first = picture(&inbox, "12345678_p0.png", 1);
+        library.import(&first).unwrap();
+        let id = library.works().unwrap().remove(0).id;
+        library.add_tag(&id, "タグ").unwrap();
+        library.delete(&id).unwrap();
+        library
+            .import(&picture(&inbox, "12345678_p1.png", 2))
+            .unwrap();
+        library.import(&first).unwrap();
+
+        let works = library.works().unwrap();
+        assert_eq!(works.len(), 1);
+        assert_eq!(works[0].images.len(), 2);
+        assert_eq!(works[0].tags, ["タグ"]);
+    }
+
+    #[test]
+    fn trashes_old_deletions_only_once() {
+        let (_dir, library, inbox) = setup();
+        library.import(&picture(&inbox, "a.png", 1)).unwrap();
+        library.import(&picture(&inbox, "b.png", 2)).unwrap();
+        let path = |sql: &str| -> PathBuf {
+            let relative: String = library.db().query_row(sql, [], |r| r.get(0)).unwrap();
+            library.root.join(relative)
+        };
+        // ファイルを残していた頃の削除と同じ状態にする
+        for table in ["works", "images"] {
+            let sql = format!(
+                "UPDATE {table} SET deleted_at = 1 WHERE rowid = (SELECT MIN(rowid) FROM {table})"
+            );
+            library.db().execute(&sql, []).unwrap();
+        }
+        let old = path("SELECT path FROM images WHERE deleted_at IS NOT NULL");
+        let kept = path("SELECT path FROM images WHERE deleted_at IS NULL");
+
+        library.trash_old_deletions().unwrap();
+        assert!(!old.exists());
+        assert!(kept.exists());
+        fs::write(&old, b"restored").unwrap();
+        library.trash_old_deletions().unwrap();
+        assert!(old.exists());
+    }
+
+    #[test]
+    fn backs_up_database() {
+        let (dir, library, inbox) = setup();
+        let backup = library.root.join(BACKUP);
+        library.backup().unwrap();
+        assert!(!backup.exists());
+
+        library.import(&picture(&inbox, "a.png", 1)).unwrap();
+        library.backup().unwrap();
+        let id = library.works().unwrap().remove(0).id;
+        library.set_note(&id, "メモ").unwrap();
+        library.backup().unwrap();
+        library.backup().unwrap();
+
+        let open = |db: &Path| {
+            Library::open(
+                dir.path().join("pictures"),
+                db,
+                dir.path().join("thumbnails"),
+            )
+            .unwrap()
+        };
+        let restored = dir.path().join("restored.db");
+        fs::copy(&backup, &restored).unwrap();
+        let works = open(&restored).works().unwrap();
+        assert_eq!(works[0].note.as_deref(), Some("メモ"));
+
+        // DBを失って作り直しても、前の控えは残る
+        let count = || {
+            fs::read_dir(&library.root)
+                .unwrap()
+                .flatten()
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("library-backup")
+                })
+                .count()
+        };
+        let fresh = open(&dir.path().join("fresh.db"));
+        fresh.backup().unwrap();
+        assert_eq!(count(), 1);
+        fresh.import(&picture(&inbox, "b.png", 2)).unwrap();
+        fresh.backup().unwrap();
+        assert_eq!(count(), 2);
     }
 
     #[test]

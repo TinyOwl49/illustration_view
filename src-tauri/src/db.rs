@@ -107,6 +107,16 @@ pub fn next_rev(conn: &Connection) -> Result<i64> {
     )?)
 }
 
+/// 現在の変更連番。まだ何も変更していなければ0を返す。
+pub fn rev(conn: &Connection) -> Result<i64> {
+    Ok(conn
+        .query_row("SELECT value FROM settings WHERE key = 'rev'", [], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .unwrap_or(0))
+}
+
 pub fn setting(conn: &Connection, key: &str) -> Result<Option<String>> {
     Ok(conn
         .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {

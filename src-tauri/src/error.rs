@@ -16,6 +16,9 @@ pub enum Error {
     #[cfg(desktop)]
     #[error("クリップボードに画像がありません")]
     NoClipboardImage,
+    #[cfg(desktop)]
+    #[error("ゴミ箱に移動できません: {0}")]
+    Trash(#[from] trash::Error),
     #[error("ページを読み込めません: {0}")]
     Http(#[from] reqwest::Error),
     #[error("ページからタイトルを取得できませんでした")]
