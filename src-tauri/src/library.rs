@@ -222,6 +222,48 @@ impl Library {
         Ok(work_id.into())
     }
 
+    pub fn source_url(&self, work_id: &str) -> Result<String> {
+        self.db()
+            .query_row(
+                "SELECT source_url FROM works WHERE id = ?1 AND deleted_at IS NULL",
+                [work_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .ok_or(Error::WorkNotFound)?
+            .ok_or(Error::InvalidUrl)
+    }
+
+    /// `source_url` から取得したタイトルを設定する。取得中に出典が変わっていたら何もしない。
+    pub fn set_title(&self, work_id: &str, source_url: &str, title: &str) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
+            "UPDATE works SET title = ?3, updated_at = ?4, rev = ?5
+             WHERE id = ?1 AND source_url = ?2 AND deleted_at IS NULL",
+            params![work_id, source_url, title, now_ms(), next_rev(&tx)?],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// タイトルを手動で変更する。空にすると未設定に戻す。
+    pub fn rename(&self, work_id: &str, title: &str) -> Result<()> {
+        let title = Some(title.trim()).filter(|t| !t.is_empty());
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let updated = tx.execute(
+            "UPDATE works SET title = ?2, updated_at = ?3, rev = ?4
+             WHERE id = ?1 AND deleted_at IS NULL",
+            params![work_id, title, now_ms(), next_rev(&tx)?],
+        )?;
+        if updated == 0 {
+            return Err(Error::WorkNotFound);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// 画像の中身とMIMEタイプ
     pub fn image(&self, hash: &str) -> Result<Option<(Vec<u8>, &'static str)>> {
         let Some(relative) = image_path(&self.db(), hash)? else {
@@ -594,6 +636,39 @@ mod tests {
         ));
         library.set_source(&ids[2], "").unwrap();
         assert_eq!(library.works().unwrap()[0].source_url, None);
+    }
+
+    #[test]
+    fn sets_title_only_for_the_same_source() {
+        let (_dir, library, inbox) = setup();
+        library.import(&picture(&inbox, "123_p0.png", 1)).unwrap();
+        let id = library.works().unwrap().remove(0).id;
+        let title = || library.works().unwrap().remove(0).title;
+
+        let url = library.source_url(&id).unwrap();
+        library
+            .set_title(&id, "https://example.com/", "別")
+            .unwrap();
+        assert_eq!(title(), None);
+        library.set_title(&id, &url, "絵").unwrap();
+        assert_eq!(title().as_deref(), Some("絵"));
+    }
+
+    #[test]
+    fn renames_works() {
+        let (_dir, library, inbox) = setup();
+        library.import(&picture(&inbox, "a.png", 1)).unwrap();
+        let id = library.works().unwrap().remove(0).id;
+        let title = || library.works().unwrap().remove(0).title;
+
+        library.rename(&id, " 新しい名前 ").unwrap();
+        assert_eq!(title().as_deref(), Some("新しい名前"));
+        library.rename(&id, " ").unwrap();
+        assert_eq!(title(), None);
+        assert!(matches!(
+            library.rename("unknown", "a"),
+            Err(Error::WorkNotFound)
+        ));
     }
 
     #[test]

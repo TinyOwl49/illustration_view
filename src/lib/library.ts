@@ -45,6 +45,9 @@ export const importPaths = (paths: string[]) => invoke<ImportSummary>("import_pa
 export const importClipboard = () => invoke<ImportSummary>("import_clipboard");
 export const setSource = (workId: string, url: string) =>
   invoke<string>("set_source", { workId, url });
+export const fetchTitle = (workId: string) => invoke<void>("fetch_title", { workId });
+export const renameWork = (workId: string, title: string) =>
+  invoke<void>("rename_work", { workId, title });
 export const countImages = (folder: string) => invoke<number>("count_images", { folder });
 export const watchFolder = (folder: string, importExisting: boolean) =>
   invoke<void>("watch_folder", { folder, importExisting });

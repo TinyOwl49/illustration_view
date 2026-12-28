@@ -6,6 +6,7 @@ use tauri::{AppHandle, Emitter, State};
 use crate::db;
 use crate::error::{Error, Result};
 use crate::library::{self, Imported, Library, Work};
+use crate::title;
 use crate::watch::FolderWatch;
 
 pub const WATCH_FOLDER: &str = "watch_folder";
@@ -70,6 +71,18 @@ pub fn import_clipboard(library: State<Library>) -> Result<ImportSummary> {
 #[tauri::command(async)]
 pub fn set_source(library: State<Library>, work_id: &str, url: &str) -> Result<String> {
     library.set_source(work_id, url)
+}
+
+#[tauri::command]
+pub async fn fetch_title(library: State<'_, Library>, work_id: String) -> Result<()> {
+    let url = library.source_url(&work_id)?;
+    let title = title::fetch(&url).await?;
+    library.set_title(&work_id, &url, &title)
+}
+
+#[tauri::command(async)]
+pub fn rename_work(library: State<Library>, work_id: &str, title: &str) -> Result<()> {
+    library.rename(work_id, title)
 }
 
 #[tauri::command(async)]

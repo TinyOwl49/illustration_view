@@ -16,6 +16,10 @@ pub enum Error {
     #[cfg(desktop)]
     #[error("クリップボードに画像がありません")]
     NoClipboardImage,
+    #[error("ページを読み込めません: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("ページからタイトルを取得できませんでした")]
+    NoTitle,
     #[error("URLの形式が正しくありません")]
     InvalidUrl,
     #[error("作品が見つかりません")]

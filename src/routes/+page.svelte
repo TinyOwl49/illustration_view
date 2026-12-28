@@ -171,7 +171,7 @@
     onclose={() => (openedId = null)}
     onchange={async (id) => {
       await reload();
-      openedId = id;
+      if (id) openedId = id;
     }}
   />
 {/if}

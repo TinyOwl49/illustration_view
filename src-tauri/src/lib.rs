@@ -6,6 +6,7 @@ mod error;
 mod library;
 mod protocol;
 mod source;
+mod title;
 mod watch;
 
 use std::path::{Path, PathBuf};
@@ -68,6 +69,8 @@ pub fn run() {
             #[cfg(desktop)]
             commands::import_clipboard,
             commands::set_source,
+            commands::fetch_title,
+            commands::rename_work,
             commands::count_images,
             commands::watch_status,
             commands::watch_folder,
