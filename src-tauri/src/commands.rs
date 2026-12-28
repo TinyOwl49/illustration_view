@@ -86,6 +86,16 @@ pub fn rename_work(library: State<Library>, work_id: &str, title: &str) -> Resul
 }
 
 #[tauri::command(async)]
+pub fn add_tag(library: State<Library>, work_id: &str, name: &str) -> Result<()> {
+    library.add_tag(work_id, name)
+}
+
+#[tauri::command(async)]
+pub fn remove_tag(library: State<Library>, work_id: &str, name: &str) -> Result<()> {
+    library.remove_tag(work_id, name)
+}
+
+#[tauri::command(async)]
 pub fn count_images(folder: PathBuf) -> Result<usize> {
     Ok(library::images_in(&folder)?.len())
 }

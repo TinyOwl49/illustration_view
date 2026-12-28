@@ -6,7 +6,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::error::Result;
 
 /// 末尾に追加していく。適用済みの件数は `user_version` に記録する。
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
 CREATE TABLE settings (
     key   TEXT PRIMARY KEY,
     value ANY
@@ -46,7 +47,29 @@ CREATE TABLE watched_files (
     size     INTEGER NOT NULL,
     modified INTEGER NOT NULL
 );
-"];
+",
+    "
+CREATE TABLE tags (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL COLLATE NOCASE,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    rev        INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX tags_name ON tags (name) WHERE deleted_at IS NULL;
+
+CREATE TABLE work_tags (
+    id         TEXT PRIMARY KEY,
+    work_id    TEXT NOT NULL REFERENCES works (id),
+    tag_id     TEXT NOT NULL REFERENCES tags (id),
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    rev        INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX work_tags_pair ON work_tags (work_id, tag_id) WHERE deleted_at IS NULL;
+CREATE INDEX work_tags_tag ON work_tags (tag_id);
+",
+];
 
 pub fn open(path: &Path) -> Result<Connection> {
     let mut conn = Connection::open(path)?;
@@ -101,4 +124,34 @@ pub fn set_setting(conn: &Connection, key: &str, value: Option<&str>) -> Result<
         None => conn.execute("DELETE FROM settings WHERE key = ?1", [key])?,
     };
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_existing_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute(
+            "INSERT INTO works (id, title, added_at, updated_at, rev) VALUES ('w', '絵', 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        for _ in 0..2 {
+            let conn = open(&path).unwrap();
+            let title: String = conn
+                .query_row("SELECT title FROM works", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(title, "絵");
+            conn.query_row("SELECT COUNT(*) FROM work_tags", [], |r| r.get::<_, i64>(0))
+                .unwrap();
+        }
+    }
 }

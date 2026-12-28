@@ -1,11 +1,21 @@
 <script lang="ts">
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { fetchTitle, imageUrl, renameWork, setSource, workTitle, type Work } from "$lib/library";
+  import {
+    addTag,
+    fetchTitle,
+    imageUrl,
+    removeTag,
+    renameWork,
+    setSource,
+    workTitle,
+    type Work,
+  } from "$lib/library";
 
   let {
     work,
     hasPrev,
     hasNext,
+    allTags,
     onmove,
     onclose,
     onchange,
@@ -13,6 +23,7 @@
     work: Work;
     hasPrev: boolean;
     hasNext: boolean;
+    allTags: string[];
     onmove: (step: 1 | -1) => void;
     onclose: () => void;
     onchange: (workId?: string) => Promise<void>;
@@ -22,6 +33,9 @@
 
   let dialog: HTMLDialogElement;
   let stage: HTMLDivElement;
+  let sourceButton: HTMLButtonElement;
+  let sourcePopup: HTMLFormElement;
+  let sourceInput: HTMLInputElement;
   let img = $state<HTMLImageElement>();
 
   let page = $state(0);
@@ -31,10 +45,12 @@
 
   let title = $state("");
   let editingTitle = $state(false);
+  let newTag = $state("");
   let url = $state("");
   let saving = $state(false);
   let fetching = $state(false);
   let error = $state("");
+  let sourceError = $state("");
 
   let image = $derived(work.images[Math.min(page, work.images.length - 1)]);
   let canPrev = $derived(page > 0 || hasPrev);
@@ -46,7 +62,9 @@
   $effect(() => {
     workId;
     page = 0;
+    newTag = "";
     error = "";
+    sourceError = "";
   });
 
   // 一覧の再読み込みだけでは、入力中のURLや拡大の状態を変えない
@@ -145,14 +163,49 @@
     event.preventDefault();
   }
 
+  async function changeTags(action: (workId: string) => Promise<void>) {
+    const id = workId;
+    error = "";
+    try {
+      await action(id);
+      await onchange();
+    } catch (e) {
+      if (id === workId) error = String(e);
+    }
+  }
+
+  function submitTag(event: SubmitEvent) {
+    event.preventDefault();
+    const name = newTag;
+    if (!name.trim()) return;
+    newTag = "";
+    changeTags((id) => addTag(id, name));
+  }
+
+  function placeSourcePopup() {
+    const rect = sourceButton.getBoundingClientRect();
+    // 狭い画面でも左右にはみ出さないようにする
+    const width = Math.min(420, innerWidth - 32);
+    const right = Math.min(innerWidth - rect.right, innerWidth - 16 - width);
+    sourcePopup.style.width = `${width}px`;
+    sourcePopup.style.right = `${right}px`;
+    sourcePopup.style.bottom = `${innerHeight - rect.top + 8}px`;
+  }
+
+  function onSourceToggle(event: ToggleEvent) {
+    if (event.newState === "open") sourceInput.focus();
+    // 保存しなかった入力は残さない
+    else url = sourceUrl;
+  }
+
   async function save(event: SubmitEvent) {
     event.preventDefault();
     saving = true;
-    error = "";
+    sourceError = "";
     try {
       await onchange(await setSource(work.id, url));
     } catch (e) {
-      error = String(e);
+      sourceError = String(e);
       return;
     } finally {
       saving = false;
@@ -163,13 +216,13 @@
   async function loadTitle() {
     const id = workId;
     fetching = true;
-    error = "";
+    sourceError = "";
     try {
       await fetchTitle(id);
       await onchange();
     } catch (e) {
       // 取得中に別の作品へ移動していたら表示しない
-      if (id === workId) error = String(e);
+      if (id === workId) sourceError = String(e);
     } finally {
       fetching = false;
     }
@@ -177,7 +230,7 @@
 </script>
 
 <!-- 押したボタンが無効になるとフォーカスがdialogの外に移るため、windowで受け取る -->
-<svelte:window {onkeydown} />
+<svelte:window {onkeydown} onresize={placeSourcePopup} />
 
 <dialog bind:this={dialog} {onclose} aria-label={workTitle(work)}>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -232,19 +285,69 @@
         ).toLocaleDateString("ja-JP")}に追加
       </span>
     </div>
-    <form onsubmit={save}>
-      <input type="text" inputmode="url" placeholder="出典のURL" aria-label="出典のURL" bind:value={url} />
-      <button type="submit" disabled={saving || fetching || url.trim() === sourceUrl}>保存</button>
-      <button
-        type="button"
-        disabled={!work.source_url}
-        onclick={() => openUrl(work.source_url!).catch((e) => (error = String(e)))}
-      >
-        開く
-      </button>
-      <button type="button" disabled={saving || fetching || !sourceUrl} onclick={loadTitle}>
-        {fetching ? "取得中…" : "タイトルを取得"}
-      </button>
+    <div class="tags">
+      {#each work.tags as tag (tag)}
+        <span class="tag">
+          {tag}
+          <button type="button" aria-label="タグ「{tag}」を外す" onclick={() => changeTags((id) => removeTag(id, tag))}>
+            ×
+          </button>
+        </span>
+      {/each}
+      <form onsubmit={submitTag}>
+        <input type="text" list="all-tags" placeholder="タグを追加" aria-label="タグを追加" bind:value={newTag} />
+      </form>
+      <datalist id="all-tags">
+        {#each allTags.filter((tag) => !work.tags.includes(tag)) as tag (tag)}
+          <option value={tag}></option>
+        {/each}
+      </datalist>
+    </div>
+    <button
+      type="button"
+      class={["link", { unset: !sourceUrl }]}
+      bind:this={sourceButton}
+      popovertarget="source"
+      aria-label="出典"
+      title={sourceUrl || "出典を登録"}
+    >
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+      </svg>
+    </button>
+    <form
+      id="source"
+      class="source"
+      popover="auto"
+      aria-label="出典"
+      bind:this={sourcePopup}
+      onbeforetoggle={placeSourcePopup}
+      ontoggle={onSourceToggle}
+      onsubmit={save}
+    >
+      <input
+        type="text"
+        inputmode="url"
+        placeholder="出典のURL"
+        aria-label="出典のURL"
+        bind:this={sourceInput}
+        bind:value={url}
+      />
+      <div class="actions">
+        <button type="button" disabled={saving || fetching || !sourceUrl} onclick={loadTitle}>
+          {fetching ? "取得中…" : "タイトルを取得"}
+        </button>
+        <button
+          type="button"
+          disabled={!sourceUrl}
+          onclick={() => openUrl(sourceUrl).catch((e) => (sourceError = String(e)))}
+        >
+          開く
+        </button>
+        <button type="submit" disabled={saving || fetching || url.trim() === sourceUrl}>保存</button>
+      </div>
+      {#if sourceError}<p role="alert">{sourceError}</p>{/if}
     </form>
     <button type="button" onclick={() => dialog.close()}>閉じる</button>
     {#if error}<p role="alert">{error}</p>{/if}
@@ -352,16 +455,86 @@
     }
   }
 
-  form {
-    display: flex;
-    flex: 1;
-    gap: $space-sm;
-    min-width: 280px;
+  .link {
+    display: grid;
+    place-items: center;
+    padding: 5px $space-sm;
+
+    &.unset {
+      color: var(--color-text-muted);
+    }
   }
 
-  input {
+  svg {
+    fill: none;
+    stroke: currentcolor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 2;
+  }
+
+  .source {
+    inset: auto;
+    margin: 0;
+    padding: $space-md;
+    color: var(--color-text);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: $radius;
+    box-shadow: 0 4px 16px rgb(0 0 0 / 25%);
+
+    &:popover-open {
+      display: grid;
+      gap: $space-sm;
+    }
+
+    p {
+      overflow-wrap: anywhere;
+    }
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: $space-sm;
+    justify-content: flex-end;
+  }
+
+  .tags {
+    display: flex;
     flex: 1;
-    min-width: 0;
+    flex-wrap: wrap;
+    gap: $space-xs $space-sm;
+    align-items: center;
+    min-width: 280px;
+    max-height: 20vh;
+    overflow-y: auto;
+    font-size: 0.875rem;
+
+    input {
+      width: 160px;
+    }
+  }
+
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    padding-left: $space-sm;
+    overflow-wrap: anywhere;
+    background: var(--color-bg);
+    border: 1px solid var(--color-border);
+    border-radius: $radius;
+
+    button {
+      padding: 2px $space-sm;
+      color: var(--color-text-muted);
+      background: none;
+      border: 0;
+
+      &:hover {
+        color: var(--color-text);
+      }
+    }
   }
 
   p {

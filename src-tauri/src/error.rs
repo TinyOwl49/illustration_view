@@ -24,6 +24,8 @@ pub enum Error {
     InvalidUrl,
     #[error("作品が見つかりません")]
     WorkNotFound,
+    #[error("タグ名を入力してください")]
+    EmptyTag,
     #[error("ライブラリ自身のフォルダは監視できません")]
     WatchingLibrary,
 }

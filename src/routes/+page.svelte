@@ -10,6 +10,7 @@
   import {
     IMAGE_EXTENSIONS,
     countImages,
+    filterByTags,
     importClipboard,
     importPaths,
     listWorks,
@@ -32,8 +33,14 @@
   let progress = $state<ImportProgress | null>(null);
   let message = $state("");
 
-  let openedIndex = $derived(works.findIndex((w) => w.id === openedId));
-  let opened = $derived(works[openedIndex]);
+  let query = $state("");
+  let allTags = $derived([...new Set(works.flatMap((w) => w.tags))].sort((a, b) => a.localeCompare(b, "ja")));
+
+  let filtered = $derived(new Set(filterByTags(works, query)));
+  // タグを外して条件に合わなくなっても、拡大表示中の作品は閉じるまで残す
+  let shown = $derived(works.filter((w) => filtered.has(w) || w.id === openedId));
+  let openedIndex = $derived(shown.findIndex((w) => w.id === openedId));
+  let opened = $derived(shown[openedIndex]);
 
   async function reload() {
     works = await listWorks();
@@ -74,6 +81,8 @@
   function onpaste(event: ClipboardEvent) {
     // 拡大表示中は出典URLの入力など、通常の貼り付けのままにする
     if (!isTauri() || opened) return;
+    // 検索欄への文字の貼り付け
+    if (event.target instanceof HTMLInputElement && event.clipboardData?.types.includes("text/plain")) return;
     event.preventDefault();
     add(importClipboard);
   }
@@ -81,7 +90,7 @@
   let menu: Promise<Menu> | undefined;
 
   function oncontextmenu(event: MouseEvent) {
-    if (!isTauri() || opened) return;
+    if (!isTauri() || opened || event.target instanceof HTMLInputElement) return;
     event.preventDefault();
     attempt(async () => {
       menu ??= Menu.new({
@@ -137,6 +146,7 @@
 
 <header class="toolbar">
   <h1>ライブラリ</h1>
+  <input type="search" placeholder="タグで絞り込む" aria-label="タグで絞り込む" bind:value={query} />
   <div class="watch">
     {#if watch}
       <span class={{ inactive: !watch.active }} title={watch.path}>
@@ -151,8 +161,10 @@
 </header>
 
 <main>
-  {#if works.length > 0}
-    <WorkGrid {works} onopen={(work) => (openedId = work.id)} />
+  {#if shown.length > 0}
+    <WorkGrid works={shown} onopen={(work) => (openedId = work.id)} />
+  {:else if works.length > 0}
+    <p class="empty">条件に合う画像がありません</p>
   {:else if loaded}
     <div class="empty">
       <p>まだ画像がありません</p>
@@ -166,8 +178,9 @@
   <Viewer
     work={opened}
     hasPrev={openedIndex > 0}
-    hasNext={openedIndex < works.length - 1}
-    onmove={(step) => (openedId = works[openedIndex + step].id)}
+    hasNext={openedIndex < shown.length - 1}
+    {allTags}
+    onmove={(step) => (openedId = shown[openedIndex + step].id)}
     onclose={() => (openedId = null)}
     onchange={async (id) => {
       await reload();
@@ -218,6 +231,11 @@
 
     button {
       flex-shrink: 0;
+    }
+
+    input {
+      flex: 0 1 280px;
+      min-width: 100px;
     }
   }
 

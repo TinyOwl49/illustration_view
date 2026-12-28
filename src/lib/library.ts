@@ -13,6 +13,7 @@ export interface Work {
   title: string | null;
   added_at: number;
   images: WorkImage[];
+  tags: string[];
 }
 
 export interface ImportSummary {
@@ -48,6 +49,9 @@ export const setSource = (workId: string, url: string) =>
 export const fetchTitle = (workId: string) => invoke<void>("fetch_title", { workId });
 export const renameWork = (workId: string, title: string) =>
   invoke<void>("rename_work", { workId, title });
+export const addTag = (workId: string, name: string) => invoke<void>("add_tag", { workId, name });
+export const removeTag = (workId: string, name: string) =>
+  invoke<void>("remove_tag", { workId, name });
 export const countImages = (folder: string) => invoke<number>("count_images", { folder });
 export const watchFolder = (folder: string, importExisting: boolean) =>
   invoke<void>("watch_folder", { folder, importExisting });
@@ -55,6 +59,21 @@ export const unwatchFolder = () => invoke<void>("unwatch_folder");
 
 export function workTitle(work: Work): string {
   return work.title ?? work.source_url?.replace(/^https?:\/\/(www\.)?/, "") ?? "無題";
+}
+
+const normalize = (text: string) => text.normalize("NFKC").toLowerCase();
+
+/** 空白で区切った語のすべてが、いずれかのタグに含まれる作品だけを返す */
+export function filterByTags(works: Work[], query: string): Work[] {
+  const terms = normalize(query)
+    .split(/\s+/)
+    .map((term) => term.replace(/^#+/, ""))
+    .filter(Boolean);
+  if (terms.length === 0) return works;
+  return works.filter((work) => {
+    const tags = work.tags.map(normalize);
+    return terms.every((term) => tags.some((tag) => tag.includes(term)));
+  });
 }
 
 export function summarize({ added, duplicates, failed }: ImportSummary): string {

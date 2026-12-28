@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Cursor;
@@ -36,6 +37,7 @@ pub struct Work {
     pub title: Option<String>,
     pub added_at: i64,
     pub images: Vec<WorkImage>,
+    pub tags: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -154,6 +156,7 @@ impl Library {
 
     pub fn works(&self) -> Result<Vec<Work>> {
         let db = self.db();
+        let mut tags = tags_by_work(&db)?;
         let mut stmt = db.prepare(
             "SELECT w.id, w.site, w.source_url, w.title, w.added_at, i.hash, i.width, i.height
              FROM works w JOIN images i ON i.work_id = w.id
@@ -166,12 +169,13 @@ impl Library {
             let id: String = row.get(0)?;
             if works.last().is_none_or(|w| w.id != id) {
                 works.push(Work {
-                    id,
                     site: row.get(1)?,
                     source_url: row.get(2)?,
                     title: row.get(3)?,
                     added_at: row.get(4)?,
                     images: Vec::new(),
+                    tags: tags.remove(&id).unwrap_or_default(),
+                    id,
                 });
             }
             works.last_mut().unwrap().images.push(WorkImage {
@@ -259,6 +263,55 @@ impl Library {
         )?;
         if updated == 0 {
             return Err(Error::WorkNotFound);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 作品にタグを付ける。既に付いていれば何もしない。
+    pub fn add_tag(&self, work_id: &str, name: &str) -> Result<()> {
+        let name = tag_name(name).ok_or(Error::EmptyTag)?;
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let now = now_ms();
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM works WHERE id = ?1 AND deleted_at IS NULL)",
+            [work_id],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Err(Error::WorkNotFound);
+        }
+        let tag_id = match find_tag(&tx, &name)? {
+            Some(id) => id,
+            None => {
+                let id = Uuid::now_v7().to_string();
+                tx.execute(
+                    "INSERT INTO tags (id, name, updated_at, rev) VALUES (?1, ?2, ?3, ?4)",
+                    params![id, name, now, next_rev(&tx)?],
+                )?;
+                id
+            }
+        };
+        if !has_tag(&tx, work_id, &tag_id)? {
+            tx.execute(
+                "INSERT INTO work_tags (id, work_id, tag_id, updated_at, rev) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![Uuid::now_v7().to_string(), work_id, tag_id, now, next_rev(&tx)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn remove_tag(&self, work_id: &str, name: &str) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        if let Some(tag_id) = find_tag(&tx, name)? {
+            tx.execute(
+                "UPDATE work_tags SET deleted_at = ?3, updated_at = ?3, rev = ?4
+                 WHERE work_id = ?1 AND tag_id = ?2 AND deleted_at IS NULL",
+                params![work_id, tag_id, now_ms(), next_rev(&tx)?],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -435,6 +488,46 @@ fn find_work(conn: &Connection, site: &str, site_work_id: Option<&str>) -> Resul
         .optional()?)
 }
 
+/// 先頭の # と余分な空白を除いたタグ名
+fn tag_name(input: &str) -> Option<String> {
+    let name = input.trim().trim_start_matches(['#', '＃']);
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!name.is_empty()).then_some(name)
+}
+
+/// 英字の大文字と小文字は区別しない。
+fn find_tag(conn: &Connection, name: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM tags WHERE name = ?1 AND deleted_at IS NULL",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+fn has_tag(conn: &Connection, work_id: &str, tag_id: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM work_tags WHERE work_id = ?1 AND tag_id = ?2 AND deleted_at IS NULL)",
+        [work_id, tag_id],
+        |r| r.get(0),
+    )?)
+}
+
+fn tags_by_work(conn: &Connection) -> Result<HashMap<String, Vec<String>>> {
+    let mut stmt = conn.prepare(
+        "SELECT wt.work_id, t.name FROM work_tags wt JOIN tags t ON t.id = wt.tag_id
+         WHERE wt.deleted_at IS NULL AND t.deleted_at IS NULL
+         ORDER BY t.name",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut tags: HashMap<String, Vec<String>> = HashMap::new();
+    while let Some(row) = rows.next()? {
+        tags.entry(row.get(0)?).or_default().push(row.get(1)?);
+    }
+    Ok(tags)
+}
+
 fn merge_work(conn: &Connection, from: &str, to: &str, now: i64) -> Result<()> {
     let deleted = conn.execute(
         "UPDATE works SET deleted_at = ?2, updated_at = ?2, rev = ?3 WHERE id = ?1 AND deleted_at IS NULL",
@@ -457,6 +550,18 @@ fn merge_work(conn: &Connection, from: &str, to: &str, now: i64) -> Result<()> {
              WHERE id = ?1",
             params![id, to, page, now, next_rev(conn)?],
         )?;
+    }
+    let tags: Vec<(String, String)> = conn
+        .prepare("SELECT id, tag_id FROM work_tags WHERE work_id = ?1 AND deleted_at IS NULL")?
+        .query_map([from], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, tag_id) in tags {
+        let sql = if has_tag(conn, to, &tag_id)? {
+            "UPDATE work_tags SET deleted_at = ?3, updated_at = ?3, rev = ?4 WHERE id = ?1 AND work_id <> ?2"
+        } else {
+            "UPDATE work_tags SET work_id = ?2, updated_at = ?3, rev = ?4 WHERE id = ?1"
+        };
+        conn.execute(sql, params![id, to, now, next_rev(conn)?])?;
     }
     Ok(())
 }
@@ -669,6 +774,48 @@ mod tests {
             library.rename("unknown", "a"),
             Err(Error::WorkNotFound)
         ));
+    }
+
+    #[test]
+    fn adds_and_removes_tags() {
+        let (_dir, library, inbox) = setup();
+        library.import(&picture(&inbox, "a.png", 1)).unwrap();
+        let id = library.works().unwrap().remove(0).id;
+        let tags = || library.works().unwrap().remove(0).tags;
+
+        library.add_tag(&id, " #Fate ").unwrap();
+        library.add_tag(&id, "fate").unwrap();
+        library.add_tag(&id, "＃blue  archive").unwrap();
+        assert_eq!(tags(), ["blue archive", "Fate"]);
+
+        library.remove_tag(&id, "Fate").unwrap();
+        assert_eq!(tags(), ["blue archive"]);
+        library.add_tag(&id, "Fate").unwrap();
+        assert_eq!(tags(), ["blue archive", "Fate"]);
+
+        assert!(matches!(library.add_tag(&id, " # "), Err(Error::EmptyTag)));
+        assert!(matches!(
+            library.add_tag("unknown", "a"),
+            Err(Error::WorkNotFound)
+        ));
+    }
+
+    #[test]
+    fn merging_works_keeps_tags_of_both() {
+        let (_dir, library, inbox) = setup();
+        library.import(&picture(&inbox, "a.png", 1)).unwrap();
+        library.import(&picture(&inbox, "b.png", 2)).unwrap();
+        let ids: Vec<_> = library.works().unwrap().into_iter().map(|w| w.id).collect();
+        for (id, tag) in [(0, "x"), (0, "both"), (1, "both"), (1, "y")] {
+            library.add_tag(&ids[id], tag).unwrap();
+        }
+        let url = "https://x.com/user/status/1";
+        library.set_source(&ids[0], url).unwrap();
+        library.set_source(&ids[1], url).unwrap();
+
+        let works = library.works().unwrap();
+        assert_eq!(works.len(), 1);
+        assert_eq!(works[0].tags, ["both", "x", "y"]);
     }
 
     #[test]
