@@ -11,6 +11,7 @@ export interface Work {
   site: string | null;
   source_url: string | null;
   title: string | null;
+  note: string | null;
   added_at: number;
   images: WorkImage[];
   tags: string[];
@@ -49,6 +50,9 @@ export const setSource = (workId: string, url: string) =>
 export const fetchTitle = (workId: string) => invoke<void>("fetch_title", { workId });
 export const renameWork = (workId: string, title: string) =>
   invoke<void>("rename_work", { workId, title });
+export const setNote = (workId: string, note: string) =>
+  invoke<void>("set_note", { workId, note });
+export const deleteWork = (workId: string) => invoke<void>("delete_work", { workId });
 export const addTag = (workId: string, name: string) => invoke<void>("add_tag", { workId, name });
 export const removeTag = (workId: string, name: string) =>
   invoke<void>("remove_tag", { workId, name });

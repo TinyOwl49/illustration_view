@@ -6,7 +6,7 @@
 
 <ul>
   {#each works as work (work.id)}
-    <li>
+    <li data-work-id={work.id}>
       <button type="button" onclick={() => onopen(work)} title={workTitle(work)}>
         <img src={thumbnailUrl(work.images[0].hash)} alt={workTitle(work)} loading="lazy" />
         {#if work.images.length > 1}

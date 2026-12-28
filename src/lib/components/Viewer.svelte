@@ -1,11 +1,14 @@
 <script lang="ts">
+  import { slide } from "svelte/transition";
   import { openUrl } from "@tauri-apps/plugin-opener";
+  import NoteEditor from "$lib/components/NoteEditor.svelte";
   import {
     addTag,
     fetchTitle,
     imageUrl,
     removeTag,
     renameWork,
+    setNote,
     setSource,
     workTitle,
     type Work,
@@ -57,6 +60,7 @@
 
   let dialog: HTMLDialogElement;
   let stage: HTMLDivElement;
+  let noteButton: HTMLButtonElement;
   let sourceButton: HTMLButtonElement;
   let sourcePopup: HTMLFormElement;
   let sourceInput: HTMLInputElement;
@@ -69,6 +73,8 @@
 
   let title = $state("");
   let editingTitle = $state(false);
+  // 作品を移動しても開いたままにする
+  let noteOpen = $state(false);
   let newTag = $state("");
   let url = $state("");
   let saving = $state(false);
@@ -151,7 +157,7 @@
 
   function onkeydown(event: KeyboardEvent) {
     wake();
-    if (event.target instanceof HTMLInputElement) return;
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
     if (event.key === "ArrowLeft") move(-1);
     else if (event.key === "ArrowRight") move(1);
     else return;
@@ -205,6 +211,24 @@
     if (!name.trim()) return;
     newTag = "";
     changeTags((id) => addTag(id, name));
+  }
+
+  function closeNote() {
+    noteOpen = false;
+    noteButton.focus();
+  }
+
+  async function saveNote(id: string, text: string) {
+    error = "";
+    try {
+      await setNote(id, text);
+      await onchange();
+      return true;
+    } catch (e) {
+      // 別の作品へ移動した後でも、書いた内容が残っていないことを知らせる
+      error = `メモを保存できませんでした: ${e}`;
+      return false;
+    }
   }
 
   function placeSourcePopup() {
@@ -264,33 +288,56 @@
 />
 
 <dialog bind:this={dialog} {onclose} aria-label={workTitle(work)}>
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class={["stage", { zoomed: zoom > 1, dragging }]}
-    bind:this={stage}
-    {onwheel}
-    {onpointerdown}
-    {onpointermove}
-    onpointerup={() => (dragging = false)}
-    onpointercancel={() => (dragging = false)}
-    ondblclick={toggleActualSize}
-  >
-    {#key image.hash}
-      <img
-        bind:this={img}
-        src={imageUrl(image.hash)}
-        width={image.width}
-        height={image.height}
-        alt={workTitle(work)}
-        draggable="false"
-        style:filter={look.filter}
-        style:transform="translate({offset.x}px, {offset.y}px) scale({zoom})"
-      />
-    {/key}
-  </div>
+  <div class="body">
+    <div class="view">
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class={["stage", { zoomed: zoom > 1, dragging }]}
+        bind:this={stage}
+        {onwheel}
+        {onpointerdown}
+        {onpointermove}
+        onpointerup={() => (dragging = false)}
+        onpointercancel={() => (dragging = false)}
+        ondblclick={toggleActualSize}
+      >
+        {#key image.hash}
+          <img
+            bind:this={img}
+            src={imageUrl(image.hash)}
+            width={image.width}
+            height={image.height}
+            alt={workTitle(work)}
+            draggable="false"
+            style:filter={look.filter}
+            style:transform="translate({offset.x}px, {offset.y}px) scale({zoom})"
+          />
+        {/key}
+      </div>
 
-  <button type="button" class={["nav prev", { idle }]} disabled={!canPrev} onclick={() => move(-1)} aria-label="前へ">‹</button>
-  <button type="button" class={["nav next", { idle }]} disabled={!canNext} onclick={() => move(1)} aria-label="次へ">›</button>
+      <button type="button" class={["nav prev", { idle }]} disabled={!canPrev} onclick={() => move(-1)} aria-label="前へ">‹</button>
+      <button type="button" class={["nav next", { idle }]} disabled={!canNext} onclick={() => move(1)} aria-label="次へ">›</button>
+    </div>
+
+    {#if noteOpen}
+      <aside
+        id="note"
+        aria-label="メモ"
+        transition:slide={{ axis: "x", duration: 150 }}
+        {@attach (aside) => aside.querySelector("textarea")?.focus({ preventScroll: true })}
+      >
+        <div class="note">
+          <header>
+            <strong>メモ</strong>
+            <button type="button" aria-label="メモを閉じる" onclick={closeNote}>×</button>
+          </header>
+          {#key workId}
+            <NoteEditor {workId} note={work.note ?? ""} onsave={saveNote} onclose={closeNote} />
+          {/key}
+        </div>
+      </aside>
+    {/if}
+  </div>
 
   <!-- ぼかした反転画像を覆い焼きで重ねると、平らな部分が白く飛んで輪郭だけが残る -->
   <svg class="filters" aria-hidden="true">
@@ -407,6 +454,16 @@
       </div>
       {#if sourceError}<p role="alert">{sourceError}</p>{/if}
     </form>
+    <button
+      type="button"
+      class={{ unset: !work.note }}
+      bind:this={noteButton}
+      aria-expanded={noteOpen}
+      aria-controls="note"
+      onclick={() => (noteOpen = !noteOpen)}
+    >
+      メモ
+    </button>
     <button type="button" onclick={() => dialog.close()}>閉じる</button>
     {#if error}<p role="alert">{error}</p>{/if}
   </footer>
@@ -432,12 +489,53 @@
     }
   }
 
+  .body {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .view {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-width: 0;
+  }
+
+  aside {
+    flex: none;
+    width: 320px;
+    background: var(--color-surface);
+    border-left: 1px solid var(--color-border);
+
+    @include mobile {
+      position: absolute;
+      inset: 0 0 0 auto;
+      max-width: 85%;
+    }
+  }
+
+  .note {
+    display: flex;
+    flex-direction: column;
+    gap: $space-sm;
+    height: 100%;
+    padding: $space-md;
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+  }
+
   .stage {
     display: flex;
     flex: 1;
     align-items: center;
     justify-content: center;
-    min-height: 0;
+    min-width: 0;
     overflow: hidden;
     touch-action: none;
     user-select: none;
@@ -530,10 +628,10 @@
     display: grid;
     place-items: center;
     padding: 5px $space-sm;
+  }
 
-    &.unset {
-      color: var(--color-text-muted);
-    }
+  .unset {
+    color: var(--color-text-muted);
   }
 
   svg {

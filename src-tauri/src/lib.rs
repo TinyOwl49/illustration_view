@@ -71,6 +71,8 @@ pub fn run() {
             commands::set_source,
             commands::fetch_title,
             commands::rename_work,
+            commands::set_note,
+            commands::delete_work,
             commands::add_tag,
             commands::remove_tag,
             commands::count_images,

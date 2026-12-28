@@ -69,6 +69,7 @@ CREATE TABLE work_tags (
 CREATE UNIQUE INDEX work_tags_pair ON work_tags (work_id, tag_id) WHERE deleted_at IS NULL;
 CREATE INDEX work_tags_tag ON work_tags (tag_id);
 ",
+    "ALTER TABLE works ADD COLUMN note TEXT;",
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -146,10 +147,12 @@ mod tests {
 
         for _ in 0..2 {
             let conn = open(&path).unwrap();
-            let title: String = conn
-                .query_row("SELECT title FROM works", [], |r| r.get(0))
+            let work: (String, Option<String>) = conn
+                .query_row("SELECT title, note FROM works", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
                 .unwrap();
-            assert_eq!(title, "絵");
+            assert_eq!(work, ("絵".into(), None));
             conn.query_row("SELECT COUNT(*) FROM work_tags", [], |r| r.get::<_, i64>(0))
                 .unwrap();
         }

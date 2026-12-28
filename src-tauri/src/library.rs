@@ -35,6 +35,7 @@ pub struct Work {
     pub site: Option<String>,
     pub source_url: Option<String>,
     pub title: Option<String>,
+    pub note: Option<String>,
     pub added_at: i64,
     pub images: Vec<WorkImage>,
     pub tags: Vec<String>,
@@ -158,7 +159,7 @@ impl Library {
         let db = self.db();
         let mut tags = tags_by_work(&db)?;
         let mut stmt = db.prepare(
-            "SELECT w.id, w.site, w.source_url, w.title, w.added_at, i.hash, i.width, i.height
+            "SELECT w.id, w.site, w.source_url, w.title, w.added_at, i.hash, i.width, i.height, w.note
              FROM works w JOIN images i ON i.work_id = w.id
              WHERE w.deleted_at IS NULL AND i.deleted_at IS NULL
              ORDER BY w.added_at DESC, w.id DESC, i.page, i.id",
@@ -173,6 +174,7 @@ impl Library {
                     source_url: row.get(2)?,
                     title: row.get(3)?,
                     added_at: row.get(4)?,
+                    note: row.get(8)?,
                     images: Vec::new(),
                     tags: tags.remove(&id).unwrap_or_default(),
                     id,
@@ -264,6 +266,43 @@ impl Library {
         if updated == 0 {
             return Err(Error::WorkNotFound);
         }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 作品のメモを書き換える。空にすると未設定に戻す。
+    pub fn set_note(&self, work_id: &str, note: &str) -> Result<()> {
+        let note = Some(note).filter(|n| !n.trim().is_empty());
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let updated = tx.execute(
+            "UPDATE works SET note = ?2, updated_at = ?3, rev = ?4
+             WHERE id = ?1 AND deleted_at IS NULL",
+            params![work_id, note, now_ms(), next_rev(&tx)?],
+        )?;
+        if updated == 0 {
+            return Err(Error::WorkNotFound);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 作品と、その画像をすべて削除済みにする。画像ファイルは残す。
+    pub fn delete(&self, work_id: &str) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let now = now_ms();
+        let deleted = tx.execute(
+            "UPDATE works SET deleted_at = ?2, updated_at = ?2, rev = ?3 WHERE id = ?1 AND deleted_at IS NULL",
+            params![work_id, now, next_rev(&tx)?],
+        )?;
+        if deleted == 0 {
+            return Err(Error::WorkNotFound);
+        }
+        tx.execute(
+            "UPDATE images SET deleted_at = ?2, updated_at = ?2, rev = ?3 WHERE work_id = ?1 AND deleted_at IS NULL",
+            params![work_id, now, next_rev(&tx)?],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -536,6 +575,22 @@ fn merge_work(conn: &Connection, from: &str, to: &str, now: i64) -> Result<()> {
     if deleted == 0 {
         return Err(Error::WorkNotFound);
     }
+    let note = |id: &str| {
+        conn.query_row("SELECT note FROM works WHERE id = ?1", [id], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+    };
+    if let Some(from_note) = note(from)? {
+        // 両方にメモがあれば、統合先のメモの後ろにつなげる
+        let merged = match note(to)? {
+            Some(to_note) if to_note != from_note => format!("{to_note}\n\n{from_note}"),
+            _ => from_note,
+        };
+        conn.execute(
+            "UPDATE works SET note = ?2, updated_at = ?3, rev = ?4 WHERE id = ?1",
+            params![to, merged, now, next_rev(conn)?],
+        )?;
+    }
     let images: Vec<(String, u32)> = conn
         .prepare("SELECT id, page FROM images WHERE work_id = ?1 AND deleted_at IS NULL ORDER BY page, id")?
         .query_map([from], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -798,6 +853,73 @@ mod tests {
             library.add_tag("unknown", "a"),
             Err(Error::WorkNotFound)
         ));
+    }
+
+    #[test]
+    fn edits_notes() {
+        let (_dir, library, inbox) = setup();
+        library.import(&picture(&inbox, "a.png", 1)).unwrap();
+        let id = library.works().unwrap().remove(0).id;
+        let note = || library.works().unwrap().remove(0).note;
+
+        library.set_note(&id, "1行目\n 2行目 ").unwrap();
+        assert_eq!(note().as_deref(), Some("1行目\n 2行目 "));
+        library.set_note(&id, " \n").unwrap();
+        assert_eq!(note(), None);
+        assert!(matches!(
+            library.set_note("unknown", "a"),
+            Err(Error::WorkNotFound)
+        ));
+    }
+
+    #[test]
+    fn deletes_works_and_allows_importing_again() {
+        let (_dir, library, inbox) = setup();
+        let pages = [
+            picture(&inbox, "12345678_p0.png", 1),
+            picture(&inbox, "12345678_p1.png", 2),
+        ];
+        let other = picture(&inbox, "other.png", 3);
+        for path in pages.iter().chain([&other]) {
+            library.import(path).unwrap();
+        }
+        let works = library.works().unwrap();
+        let work = works.iter().find(|w| w.images.len() == 2).unwrap();
+
+        library.delete(&work.id).unwrap();
+        let left = library.works().unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].title.as_deref(), Some("other"));
+        assert!(library.image(&work.images[0].hash).unwrap().is_none());
+        assert!(matches!(library.delete(&work.id), Err(Error::WorkNotFound)));
+
+        for path in &pages {
+            assert_eq!(library.import(path).unwrap(), Imported::Added);
+        }
+        assert_eq!(library.works().unwrap().len(), 2);
+        assert!(library.image(&work.images[0].hash).unwrap().is_some());
+    }
+
+    #[test]
+    fn merging_works_keeps_notes_of_both() {
+        for (from, to, merged) in [
+            ("", "", None),
+            ("a", "", Some("a")),
+            ("", "b", Some("b")),
+            ("a", "a", Some("a")),
+            ("a", "b", Some("b\n\na")),
+        ] {
+            let (_dir, library, inbox) = setup();
+            library.import(&picture(&inbox, "a.png", 1)).unwrap();
+            library.import(&picture(&inbox, "b.png", 2)).unwrap();
+            let works = library.works().unwrap();
+            library.set_note(&works[0].id, to).unwrap();
+            library.set_note(&works[1].id, from).unwrap();
+            let url = "https://x.com/user/status/1";
+            library.set_source(&works[0].id, url).unwrap();
+            library.set_source(&works[1].id, url).unwrap();
+            assert_eq!(library.works().unwrap()[0].note.as_deref(), merged);
+        }
     }
 
     #[test]

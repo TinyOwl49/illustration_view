@@ -45,7 +45,8 @@ img {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
 }
 
@@ -73,7 +74,8 @@ select {
   cursor: pointer;
 }
 
-input {
+input,
+textarea {
   padding: 4px 8px;
   color: inherit;
   background: var(--color-bg);

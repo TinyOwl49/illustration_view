@@ -86,6 +86,16 @@ pub fn rename_work(library: State<Library>, work_id: &str, title: &str) -> Resul
 }
 
 #[tauri::command(async)]
+pub fn set_note(library: State<Library>, work_id: &str, note: &str) -> Result<()> {
+    library.set_note(work_id, note)
+}
+
+#[tauri::command(async)]
+pub fn delete_work(library: State<Library>, work_id: &str) -> Result<()> {
+    library.delete(work_id)
+}
+
+#[tauri::command(async)]
 pub fn add_tag(library: State<Library>, work_id: &str, name: &str) -> Result<()> {
     library.add_tag(work_id, name)
 }

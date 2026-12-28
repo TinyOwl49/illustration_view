@@ -10,6 +10,7 @@
   import {
     IMAGE_EXTENSIONS,
     countImages,
+    deleteWork,
     filterByTags,
     importClipboard,
     importPaths,
@@ -18,6 +19,7 @@
     unwatchFolder,
     watchFolder,
     watchStatus,
+    workTitle,
     type ImportProgress,
     type ImportSummary,
     type WatchStatus,
@@ -87,16 +89,45 @@
     add(importClipboard);
   }
 
+  async function remove(work: Work) {
+    const count = work.images.length > 1 ? ` (${work.images.length}枚)` : "";
+    const confirmed = await ask(`「${workTitle(work)}」${count}を削除しますか？`, {
+      title: "画像の削除",
+      kind: "warning",
+      okLabel: "削除",
+      cancelLabel: "キャンセル",
+    });
+    if (!confirmed) return;
+    await deleteWork(work.id);
+    message = "";
+    await reload();
+  }
+
+  const pasteItem = { text: "画像を貼り付け", action: () => add(importClipboard) };
+  const deleteItem = {
+    text: "削除",
+    action: () => {
+      const work = menuTarget;
+      if (work) attempt(() => remove(work));
+    },
+  };
   let menu: Promise<Menu> | undefined;
+  let workMenu: Promise<Menu> | undefined;
+  let menuTarget: Work | undefined;
 
   function oncontextmenu(event: MouseEvent) {
     if (!isTauri() || opened || event.target instanceof HTMLInputElement) return;
     event.preventDefault();
+    const card = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-work-id]") : null;
+    menuTarget = works.find((w) => w.id === card?.dataset.workId);
     attempt(async () => {
-      menu ??= Menu.new({
-        items: [{ text: "画像を貼り付け", action: () => add(importClipboard) }],
-      });
-      await (await menu).popup();
+      if (menuTarget) {
+        workMenu ??= Menu.new({ items: [pasteItem, { item: "Separator" }, deleteItem] });
+        await (await workMenu).popup();
+      } else {
+        menu ??= Menu.new({ items: [pasteItem] });
+        await (await menu).popup();
+      }
     });
   }
 
